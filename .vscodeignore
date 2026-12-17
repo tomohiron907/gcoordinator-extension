@@ -35,3 +35,6 @@ node_modules/**
 # other platforms' prebuilds and the hidapi sources they were built from are
 # dead weight in the package.
 !node_modules/node-hid/prebuilds/HID-win32-*/**
+
+# the browser viewer ships with the Python library, not the extension
+browser/**
