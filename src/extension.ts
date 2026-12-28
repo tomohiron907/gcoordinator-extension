@@ -5,6 +5,7 @@ import { PreviewPanel } from './previewPanel';
 import { GCodePreviewPanel } from './gcodePreviewPanel';
 import { SpaceMouseHost, SpaceMouseState } from './spacemouseHost';
 import { ScriptWatcher } from './scriptWatcher';
+import { SelectionStore } from './selection';
 
 let server: PreviewServer | undefined;
 let spaceMouse: SpaceMouseHost | undefined;
@@ -144,6 +145,8 @@ export function activate(context: vscode.ExtensionContext): void {
     );
 
     // Start the local HTTP server that receives data from the Python library
+    const selection = new SelectionStore();
+    PreviewPanel.selection = selection;
     server = new PreviewServer(
         port,
         (data) => {
@@ -151,6 +154,7 @@ export function activate(context: vscode.ExtensionContext): void {
             PreviewPanel.instance?.postData(data);
         },
         () => releasePort(),
+        selection,
     );
 
     // A window that loses the race is the normal case with several windows open,

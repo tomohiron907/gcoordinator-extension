@@ -8,3 +8,5 @@ bin/
 # 3Dconnexion SDK docs — reference material, not ours to redistribute
 3DxMacWare SDK.pdf
 .DS_Store
+# the browser viewer, built for the gcoordinator Python library (npm run build:browser)
+/browser/

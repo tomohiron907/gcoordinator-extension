@@ -89,6 +89,11 @@ let storedLayerCoords: Float32Array[] = [];
 let storedTravelCoords: Float32Array[] = [];
 let storedTravelPathLengths: number[] = [];
 let currentTopIndex = -1;
+let basePathColor = '#ffffff';
+// each path's speed (mm/s) and extrusion (mm of filament per mm of path) per point, when
+// the data has them (a GCode was shown)
+let storedSpeed: Float32Array[] = [];
+let storedExtrusion: Float32Array[] = [];
 
 // ---- Vertical slider (layer range) ----
 
@@ -149,11 +154,30 @@ const hSlider      = document.getElementById('curve-slider') as HTMLInputElement
 const hValLabel    = document.getElementById('curve-val')   as HTMLElement;
 const hTotalLabel  = document.getElementById('curve-total') as HTMLElement;
 
+let lowerLayersDimmed = false;
+
 function dimLowerLayers(dim: boolean): void {
+    lowerLayersDimmed = dim;
+    applyPathColors();
+}
+
+// Each path's color: selected, dimmed (below the top path while the curve slider is moved
+// back) or the path color.
+function applyPathColors(): void {
+    const byValue = colorMode !== 'none' && valuesOf(colorMode).length > 0;
     pathMeshes.forEach((mesh, i) => {
-        if (i < currentTopIndex) {
-            (mesh.material as THREE.MeshPhongMaterial).color.setHex(dim ? 0x555555 : 0xffffff);
+        const material = mesh.material as THREE.MeshPhongMaterial;
+        const vertexColors = byValue && !selected.has(i);
+        if (material.vertexColors !== vertexColors) {
+            material.vertexColors = vertexColors;
+            material.needsUpdate = true;
         }
+        // with vertex colors, the material color multiplies them: white, or grey to dim
+        // selected: orange on white, magenta (not on the color ramp) when colored by value
+        if (selected.has(i)) { material.color.setHex(byValue ? SELECTED_COLOR_ON_RAMP : SELECTED_COLOR); }
+        else if (lowerLayersDimmed && i < currentTopIndex) { material.color.setHex(0x555555); }
+        else if (byValue) { material.color.setHex(0xffffff); }
+        else { material.color.set(basePathColor); }
     });
 }
 
@@ -299,6 +323,7 @@ function buildDiamondTube(positions: Float32Array, N: number, nozzleSize: number
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12 * N).fill(1), 3));
     geo.setIndex(new THREE.BufferAttribute(indexOut, 1));
     return geo;
 }
@@ -312,6 +337,8 @@ interface UpdateMessage {
     travel_path_lengths: number[];
     travel_coords_b64: string;
     nozzleSize?: number;
+    speed_b64?: string;
+    extrusion_b64?: string;
     pathColor?: string;
     travelColor?: string;
 }
@@ -324,6 +351,11 @@ window.addEventListener('message', (event: MessageEvent) => {
     if (msg.type === 'computing') {
         const computing = (event.data as { type: string; computing: boolean }).computing;
         computingOverlay?.classList.toggle('visible', computing);
+        return;
+    }
+
+    if ((msg as { type: string }).type === 'select') {
+        setSelection((event.data as { type: string; paths: number[] }).paths || []);
         return;
     }
 
@@ -348,8 +380,15 @@ window.addEventListener('message', (event: MessageEvent) => {
 
     const { path_lengths, coords_b64, travel_path_lengths, travel_coords_b64, nozzleSize = 0.4, pathColor = '#ffffff', travelColor = '#ffffff' } = msg;
     storedTravelPathLengths = travel_path_lengths || [];
+    basePathColor = pathColor;
+    dataVersion = (msg as { version?: number }).version ?? -1;
+    selected.clear();
     storedPathLengths = path_lengths;
     const allCoords = b64ToFloat32Array(coords_b64);
+    const allSpeed = msg.speed_b64 ? b64ToFloat32Array(msg.speed_b64) : null;
+    const allExtrusion = msg.extrusion_b64 ? b64ToFloat32Array(msg.extrusion_b64) : null;
+    storedSpeed = [];
+    storedExtrusion = [];
     const travelCoords = travel_coords_b64 ? b64ToFloat32Array(travel_coords_b64) : new Float32Array(0);
 
     // Build one diamond-tube Mesh per path
@@ -364,6 +403,8 @@ window.addEventListener('message', (event: MessageEvent) => {
         scene.add(mesh);
         pathMeshes.push(mesh);
         storedLayerCoords.push(positions);
+        if (allSpeed) { storedSpeed.push(allSpeed.slice(offset, offset + len)); }
+        if (allExtrusion) { storedExtrusion.push(allExtrusion.slice(offset, offset + len)); }
         offset += len;
     }
 
@@ -434,7 +475,243 @@ window.addEventListener('message', (event: MessageEvent) => {
         else      { line.geometry.setDrawRange(0, 0); }
     });
     applyHorizontalSlider(); // sets hValLabel and nozzle based on current slider value
+    applyColorMode();
+    showSelection();
     scheduleRender();
+});
+
+// ---- Coloring by speed or extrusion ----
+//
+// White by default; "Speed" or "Extrusion" colors each point by the print_speed (mm/s, the
+// G-code's F / 60) or the filament per mm of path (the G-code's E over the segment's
+// length) of the segment that starts there, from blue (lowest) to red (highest). Only when
+// the data has these values, which come from a GCode.
+
+type ColorMode = 'none' | 'speed' | 'extrusion';
+const COLOR_MODES: { mode: ColorMode; label: string; unit: string }[] = [
+    { mode: 'none', label: 'White', unit: '' },
+    { mode: 'speed', label: 'Speed', unit: 'mm/s' },
+    { mode: 'extrusion', label: 'Extrusion', unit: 'mm of filament / mm' },
+];
+const RAMP = ['#2f6fdb', '#25b5c9', '#7fd35a', '#f5d63d', '#f08a2c', '#d9342b'];   // low -> high
+const COLOR_MODE_KEY = 'gcoordinator.colorMode';
+
+let colorMode: ColorMode = (() => {
+    try {
+        const saved = window.localStorage?.getItem(COLOR_MODE_KEY);
+        return COLOR_MODES.some(m => m.mode === saved) ? saved as ColorMode : 'none';
+    } catch { return 'none'; }
+})();
+
+function valuesOf(mode: ColorMode): Float32Array[] {
+    if (mode === 'speed') { return storedSpeed; }
+    if (mode === 'extrusion') { return storedExtrusion; }
+    return [];
+}
+
+const rampColors = RAMP.map(c => new THREE.Color(c));
+function rampColor(t: number, out: THREE.Color): THREE.Color {
+    const x = Math.min(1, Math.max(0, t)) * (rampColors.length - 1);
+    const k = Math.min(rampColors.length - 2, Math.floor(x));
+    return out.copy(rampColors[k]).lerp(rampColors[k + 1], x - k);
+}
+
+function formatValue(v: number): string {
+    return Math.abs(v) >= 100 ? v.toFixed(0) : Number(v.toPrecision(3)).toString();
+}
+
+const colorPanel = document.createElement('div');
+colorPanel.style.cssText = 'position:absolute; top:12px; right:12px; padding:6px 8px; '
+    + 'border-radius:4px; background:rgba(0,0,0,0.6); color:#ddd; font-size:12px; '
+    + 'display:flex; flex-direction:column; gap:6px; min-width:170px;';
+const colorSelect = document.createElement('select');
+colorSelect.style.cssText = 'background:#2a2a2a; color:#ddd; border:1px solid #555; '
+    + 'border-radius:3px; font-size:12px; padding:2px 4px;';
+for (const m of COLOR_MODES) {
+    const option = document.createElement('option');
+    option.value = m.mode;
+    option.textContent = m.mode === 'none' ? 'Color: white' : `Color: ${m.label.toLowerCase()}`;
+    colorSelect.appendChild(option);
+}
+const legend = document.createElement('div');
+legend.style.cssText = 'display:none; flex-direction:column; gap:2px;';
+const legendBar = document.createElement('div');
+legendBar.style.cssText = `height:8px; border-radius:2px; background:linear-gradient(to right, ${RAMP.join(', ')});`;
+const legendLabels = document.createElement('div');
+legendLabels.style.cssText = 'display:flex; justify-content:space-between; gap:8px;';
+const legendMin = document.createElement('span');
+const legendMax = document.createElement('span');
+legendLabels.append(legendMin, legendMax);
+const legendUnit = document.createElement('div');
+legendUnit.style.cssText = 'color:#999;';
+legend.append(legendBar, legendLabels, legendUnit);
+const colorHint = document.createElement('div');
+colorHint.style.cssText = 'display:none; color:#999; max-width:220px;';
+colorHint.textContent = 'Speed and extrusion are known for a GCode: gc.preview(gcode), '
+    + 'or python -m gcoordinator view script.py.';
+colorPanel.append(colorSelect, legend, colorHint);
+container.appendChild(colorPanel);
+// clicks and keys on the panel are not clicks on the paths
+colorPanel.addEventListener('pointerdown', e => e.stopPropagation());
+colorPanel.addEventListener('pointerup', e => e.stopPropagation());
+colorSelect.addEventListener('keydown', e => e.stopPropagation());
+
+colorSelect.addEventListener('change', () => {
+    colorMode = colorSelect.value as ColorMode;
+    try { window.localStorage?.setItem(COLOR_MODE_KEY, colorMode); } catch { /* no storage */ }
+    applyColorMode();
+    scheduleRender();
+});
+
+/** Color the points by the chosen value (or white), and show its legend. */
+function applyColorMode(): void {
+    colorSelect.value = colorMode;
+    const values = valuesOf(colorMode);
+    const known = values.length === pathMeshes.length && values.length > 0;
+    colorHint.style.display = colorMode !== 'none' && !known ? 'block' : 'none';
+    if (!known) {
+        legend.style.display = 'none';
+        applyPathColors();
+        return;
+    }
+    let lo = Infinity, hi = -Infinity;
+    for (const v of values) {
+        // the last point repeats its segment's value: no need to skip it
+        for (let j = 0; j < v.length; j++) {
+            if (Number.isFinite(v[j])) { lo = Math.min(lo, v[j]); hi = Math.max(hi, v[j]); }
+        }
+    }
+    const span = hi - lo;
+    const tmp = new THREE.Color();
+    values.forEach((v, i) => {
+        const attr = pathMeshes[i].geometry.getAttribute('color') as THREE.BufferAttribute;
+        const arr = attr.array as Float32Array;
+        for (let j = 0; j < v.length; j++) {
+            rampColor(span > 1e-12 ? (v[j] - lo) / span : 0.5, tmp);
+            for (let c = 0; c < 4; c++) {
+                arr[(j * 4 + c) * 3] = tmp.r; arr[(j * 4 + c) * 3 + 1] = tmp.g; arr[(j * 4 + c) * 3 + 2] = tmp.b;
+            }
+        }
+        attr.needsUpdate = true;
+    });
+    const unit = COLOR_MODES.find(m => m.mode === colorMode)!.unit;
+    legendMin.textContent = formatValue(lo);
+    legendMax.textContent = span > 1e-12 ? formatValue(hi) : '';
+    legendUnit.textContent = span > 1e-12 ? unit : `${unit} (all the same)`;
+    legend.style.display = 'flex';
+    applyPathColors();
+}
+applyColorMode();
+
+// ---- Selecting paths ----
+//
+// Clicking a path selects it (Shift, Ctrl or Cmd + click adds it or takes it away; a click
+// beside the paths or Esc clears the selection). Only where enableSelection() is called: the
+// browser viewer and the VS Code preview, which tell the Python library what is selected
+// (python -m gcoordinator selection).
+
+const SELECTED_COLOR = 0xff9933;
+const SELECTED_COLOR_ON_RAMP = 0xff3df0;
+const CLICK_MOVE_PX = 4;               // a drag (rotating the view) is not a click
+const selected = new Set<number>();
+let selectionListener: ((paths: number[], version: number) => void) | null = null;
+let dataVersion = -1;                  // the shown data's version, when the host sends one
+let selectionLabel: HTMLElement | null = null;
+const raycaster = new THREE.Raycaster();
+
+export function enableSelection(onChange: (paths: number[], version: number) => void): void {
+    selectionListener = onChange;
+    selectionLabel = document.createElement('div');
+    selectionLabel.id = 'selection';
+    selectionLabel.style.cssText = 'position:absolute; left:12px; bottom:12px; padding:6px 10px; '
+        + 'border-radius:4px; background:rgba(0,0,0,0.6); color:#ddd; font-size:12px; '
+        + 'pointer-events:none; display:none; max-width:60%;';
+    container.appendChild(selectionLabel);
+    showSelection();
+}
+
+/** Select these paths (indices into the shown paths), without telling the listener. */
+export function setSelection(paths: number[]): void {
+    selected.clear();
+    for (const i of paths) {
+        if (Number.isInteger(i) && i >= 0 && i < pathMeshes.length) { selected.add(i); }
+    }
+    showSelection();
+    scheduleRender();
+}
+
+function selectionList(): number[] {
+    return [...selected].sort((a, b) => a - b);
+}
+
+function showSelection(): void {
+    applyPathColors();
+    if (!selectionLabel) { return; }
+    const list = selectionList();
+    if (list.length === 0) {
+        selectionLabel.style.display = 'none';
+        return;
+    }
+    const shown = list.length > 12 ? list.slice(0, 12).join(', ') + ', ...' : list.join(', ');
+    selectionLabel.textContent = `${list.length} path${list.length === 1 ? '' : 's'} selected: ${shown}`;
+    selectionLabel.style.display = 'block';
+}
+
+function changeSelection(): void {
+    showSelection();
+    scheduleRender();
+    selectionListener?.(selectionList(), dataVersion);
+}
+
+function pathAt(clientX: number, clientY: number): number | null {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(pathMeshes.filter(m => m.visible), false);
+    for (const hit of hits) {
+        // the top path may be drawn only in part (the curve slider)
+        const mesh = hit.object as THREE.Mesh;
+        const range = mesh.geometry.drawRange;
+        if (hit.faceIndex !== undefined && hit.faceIndex !== null && Number.isFinite(range.count)
+            && hit.faceIndex * 3 >= range.start + range.count) { continue; }
+        return pathMeshes.indexOf(mesh);
+    }
+    return null;
+}
+
+let pressedAt: { x: number; y: number } | null = null;
+
+renderer.domElement.addEventListener('pointerdown', (e: PointerEvent) => {
+    pressedAt = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+});
+
+renderer.domElement.addEventListener('pointerup', (e: PointerEvent) => {
+    if (!selectionListener || !pressedAt || e.button !== 0) { return; }
+    const moved = Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y);
+    pressedAt = null;
+    if (moved > CLICK_MOVE_PX) { return; }
+    const hit = pathAt(e.clientX, e.clientY);
+    const adding = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (hit === null) {
+        if (adding || selected.size === 0) { return; }
+        selected.clear();
+    } else if (adding) {
+        if (selected.has(hit)) { selected.delete(hit); } else { selected.add(hit); }
+    } else {
+        selected.clear();
+        selected.add(hit);
+    }
+    changeSelection();
+});
+
+window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (selectionListener && e.key === 'Escape' && selected.size > 0) {
+        selected.clear();
+        changeSelection();
+    }
 });
 
 // ---- Animation loop ----

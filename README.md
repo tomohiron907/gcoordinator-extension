@@ -113,7 +113,7 @@ traceback or a `Spawn error`. If Python can't be found, set
 `gcoordinator.pythonPath` to an absolute interpreter path.
 
 **A script I run in a terminal opens the browser instead.**
-gcoordinator versions after 1.1.0 show `gc.preview()` in the browser by default.
+gcoordinator 1.1.1 and later show `gc.preview()` in the browser by default.
 Set the environment variable `GCOORDINATOR_PREVIEW=vscode` to send it to VS Code,
 or `auto` for VS Code when the extension is running and the browser otherwise.
 **Start Preview** always shows the script in VS Code.

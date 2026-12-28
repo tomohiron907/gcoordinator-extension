@@ -5,12 +5,21 @@ All notable changes to the gcoordinator extension are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- **Select paths** in the 3D preview: click a path to select it (Shift, Ctrl or
+  Cmd + click adds or removes one; Esc or a click beside the paths clears the
+  selection). `python -m gcoordinator selection` prints the selected paths
+  (gcoordinator 1.1.0 or later).
+- **Color by speed or extrusion** with the "Color" menu of the 3D preview, when
+  the script shows a G-code: `gc.preview(gcode)` (gcoordinator 1.1.0 or later).
 
 ### Fixed
 
 - **Live Preview** (`gcoordinator: Start Preview`) keeps showing the script's
-  paths in VS Code with the next gcoordinator release, where `gc.preview()`
+  paths in VS Code with gcoordinator 1.1.1, where `gc.preview()`
   opens the browser by default. For scripts you run in a terminal, set the
   environment variable `GCOORDINATOR_PREVIEW=vscode` to preview them in VS Code.
 

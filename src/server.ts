@@ -1,11 +1,14 @@
 import * as http from 'http';
 import { decode } from '@msgpack/msgpack';
+import { SelectionStore } from './selection';
 
 export interface PathData {
     path_lengths: number[];
     coords: Uint8Array;
     travel_path_lengths?: number[];
     travel_coords?: Uint8Array;
+    speed?: Uint8Array;         // Float32 per point (from a GCode): print_speed, mm/s
+    extrusion?: Uint8Array;     // Float32 per point (from a GCode): mm of filament per mm of path
 }
 
 export type DataCallback = (data: PathData) => void;
@@ -25,7 +28,8 @@ export class PreviewServer {
      * holder has to be able to hand it over — otherwise previews triggered in
      * one window are rendered by whichever window happened to boot first.
      */
-    constructor(port: number, onData: DataCallback, onRelease: () => void) {
+    constructor(port: number, onData: DataCallback, onRelease: () => void,
+                selection?: SelectionStore) {
         this.port = port;
         this.server = http.createServer((req, res) => {
             // CORS headers so that future tooling can also call from browser contexts
@@ -47,6 +51,11 @@ export class PreviewServer {
                         res.end('Bad Request');
                     }
                 });
+            } else if (req.method === 'GET' && req.url === '/selection' && selection) {
+                // the paths selected in the preview (python -m gcoordinator selection)
+                const body = JSON.stringify(selection);
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                res.end(body);
             } else if (req.method === 'POST' && req.url === '/release') {
                 req.resume(); // drain, there is no body to read
                 res.writeHead(200, { 'Content-Type': 'text/plain' });
