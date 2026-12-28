@@ -80,6 +80,8 @@ export class ScriptWatcher implements vscode.Disposable {
 
         const proc = cp.spawn(python, [this.watchedFile], {
             cwd,
+            // gc.preview() shows the paths in the browser unless told otherwise
+            env: { ...process.env, GCOORDINATOR_PREVIEW: 'vscode' },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         this.activeProcess = proc;

@@ -101,7 +101,8 @@ the server is not reachable from the network.
 A script has no way to say which VS Code window launched it, so the port decides:
 only one window listens on it at a time, and that window renders every preview.
 The **focused** window takes the port, which is what makes `python script.py` in
-a terminal preview in the window you ran it from. Switching windows moves the
+a terminal (with `GCOORDINATOR_PREVIEW=vscode`, see below) preview in the window
+you ran it from. Switching windows moves the
 port with you; nothing else about a running Live Preview changes.
 
 ## Troubleshooting
@@ -110,6 +111,12 @@ port with you; nothing else about a running Live Preview changes.
 Open **View → Output → gcoordinator Live Preview** and check for a Python
 traceback or a `Spawn error`. If Python can't be found, set
 `gcoordinator.pythonPath` to an absolute interpreter path.
+
+**A script I run in a terminal opens the browser instead.**
+gcoordinator versions after 1.1.0 show `gc.preview()` in the browser by default.
+Set the environment variable `GCOORDINATOR_PREVIEW=vscode` to send it to VS Code,
+or `auto` for VS Code when the extension is running and the browser otherwise.
+**Start Preview** always shows the script in VS Code.
 
 **Port 5163 is already in use.**
 Another VS Code window holding the port is fine and expected — focusing this
