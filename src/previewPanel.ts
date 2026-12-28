@@ -3,6 +3,7 @@ import { PathData } from './server';
 import { SpaceMouseState } from './spacemouseHost';
 import { SpaceMouseGate } from './spacemouseGate';
 import { previewViewColumn, trackPreviewPanel } from './previewLayout';
+import { SelectionStore } from './selection';
 
 export class PreviewPanel {
     static instance: PreviewPanel | undefined;
@@ -10,6 +11,7 @@ export class PreviewPanel {
     private readonly panel: vscode.WebviewPanel;
     private readonly extensionUri: vscode.Uri;
     private readonly spaceMouseGate: SpaceMouseGate;
+    static selection: SelectionStore | undefined;   // set by activate()
 
     private constructor(
         extensionUri: vscode.Uri,
@@ -30,8 +32,14 @@ export class PreviewPanel {
         trackPreviewPanel(this.panel);
         this.panel.webview.html = this.buildHtml();
         this.spaceMouseGate = new SpaceMouseGate(this.panel);
+        this.panel.webview.onDidReceiveMessage((msg: { type?: string; version?: number; paths?: unknown }) => {
+            if (msg?.type === 'selection' && typeof msg.version === 'number') {
+                PreviewPanel.selection?.select(msg.version, msg.paths);
+            }
+        });
         this.panel.onDidDispose(() => {
             PreviewPanel.instance = undefined;
+            PreviewPanel.selection?.clear();
             this.spaceMouseGate.dispose();
             onClosed();
         });
@@ -74,12 +82,16 @@ export class PreviewPanel {
         const nozzleSize: number = config.get('nozzleSize', 0.4);
         const pathColor: string  = config.get('pathColor', '#ffffff');
         const travelColor: string = config.get('travelColor', '#ffffff');
+        const version = PreviewPanel.selection?.setData(data) ?? -1;
         this.panel.webview.postMessage({
             type: 'update',
+            version,
             path_lengths: data.path_lengths,
             coords_b64: coordsBase64,
             travel_path_lengths: data.travel_path_lengths ?? [],
             travel_coords_b64: travelCoordsBase64,
+            speed_b64: data.speed ? Buffer.from(data.speed).toString('base64') : undefined,
+            extrusion_b64: data.extrusion ? Buffer.from(data.extrusion).toString('base64') : undefined,
             nozzleSize,
             pathColor,
             travelColor,
